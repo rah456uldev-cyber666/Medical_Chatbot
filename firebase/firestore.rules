@@ -1,0 +1,68 @@
+rules_version = '2';
+// Medibot 5.2 database rules: ONE file for the website, the Android app and the PC version.
+// >>> Replace ADMIN_EMAIL_HERE (one place, below) with the email of the Medibot account that should be the administrator.
+//     That account must have a verified email (tap the link Medibot emails after sign-up).
+//     Only that one account can see the database, change keys and features, and block, add or remove users.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isAdmin() {
+      return signedIn() && request.auth.token.email == 'ADMIN_EMAIL_HERE' && request.auth.token.email_verified == true;
+    }
+    function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
+    function userDoc(uid) { return /databases/$(database)/documents/users/$(uid); }
+    // A blocked or removed account cannot use the database any more.
+    function notBlocked(uid) { return !exists(userDoc(uid)) || get(userDoc(uid)).data.get('blocked', false) != true; }
+
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      // People can create and update their own record, but can never set or clear "blocked" / "removed".
+      allow create: if isAdmin() || (isOwner(uid) && request.resource.data.get('blocked', false) == false && request.resource.data.get('removed', false) == false);
+      allow update: if isAdmin() || (isOwner(uid) && notBlocked(uid)
+        && request.resource.data.get('blocked', false) == resource.data.get('blocked', false)
+        && request.resource.data.get('removed', false) == resource.data.get('removed', false));
+      allow delete: if isAdmin() || (isOwner(uid) && notBlocked(uid));
+      match /chats/{chatId} {
+        allow read: if isAdmin() || (isOwner(uid) && notBlocked(uid));
+        allow write: if isAdmin() || (isOwner(uid) && notBlocked(uid));
+      }
+      // Picture scans from the app (wound / skin photos and prescriptions), small pictures only.
+      match /scans/{scanId} {
+        allow read, write: if isAdmin() || (isOwner(uid) && notBlocked(uid));
+      }
+    }
+    // The administrator's dashboard counts questions across every account.
+    match /{path=**}/chats/{chatId} {
+      allow read: if isAdmin();
+    }
+    // Security log: any signed-in device can add an entry about itself; only the administrator can read or clear it.
+    match /logs/{id} {
+      allow create: if signedIn() && request.resource.data.uid == request.auth.uid;
+      allow read, delete: if isAdmin();
+    }
+    // App settings, feature switches and the announcement: everyone reads them (sign-up needs them too); only the admin changes them.
+    match /config/app {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    // AI key: signed-in users that are not blocked can read it; only the admin changes it.
+    match /config/ai {
+      allow read: if signedIn() && notBlocked(request.auth.uid);
+      allow write: if isAdmin();
+    }
+    // Reference picture library for the wound / skin scan: signed-in users download it, only the administrator adds or removes pictures.
+    match /refimages/{id} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+    // 5.2: extra symptoms for the symptom guide. Everyone can read them; only the administrator adds, edits or deletes.
+    match /symptominfo/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    // Everything else is closed.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
